@@ -1,0 +1,80 @@
+name: Build iOS IPA
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-ipa:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go 1.24
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+          cache-dependency-path: go/iosgpscore/go.sum
+
+      - name: Run Go core unit tests
+        working-directory: go/iosgpscore
+        run: go test -v ./...
+
+      - name: Build libiosgpscore.a for iOS arm64
+        run: |
+          set -euo pipefail
+          mkdir -p Vendor/iosgpscore
+          SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
+          CC_BIN=$(xcrun --sdk iphoneos --find clang)
+          echo "Using iOS SDK: $SDK_PATH"
+          echo "Using clang: $CC_BIN"
+          (
+            cd go/iosgpscore
+            CGO_ENABLED=1 \
+            GOOS=ios \
+            GOARCH=arm64 \
+            CC="$CC_BIN" \
+            CGO_CFLAGS="-isysroot $SDK_PATH -arch arm64 -miphoneos-version-min=17.0" \
+            CGO_LDFLAGS="-isysroot $SDK_PATH -arch arm64 -miphoneos-version-min=17.0" \
+            go build -buildmode=c-archive -trimpath -o ../../Vendor/iosgpscore/libiosgpscore.a .
+          )
+          ls -lh Vendor/iosgpscore/
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build unsigned IosGpsSelf.app (Release arm64)
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project IosGpsSelf.xcodeproj \
+            -scheme IosGpsSelf \
+            -configuration Release \
+            -sdk iphoneos \
+            -arch arm64 \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package IosGpsSelf-v1.0.0.ipa
+        run: |
+          set -euo pipefail
+          rm -rf Payload IosGpsSelf-v1.0.0.ipa
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/IosGpsSelf.app Payload/
+          zip -qry IosGpsSelf-v1.0.0.ipa Payload
+          ls -lh IosGpsSelf-v1.0.0.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: IosGpsSelf-v1.0.0-ipa
+          path: IosGpsSelf-v1.0.0.ipa
+          retention-days: 90
